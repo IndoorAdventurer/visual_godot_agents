@@ -62,6 +62,7 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         project_path: str | None = None,
         step_rate_hz: int | None = None,
         extra_args: dict[str, str] | None = None,
+        exchange_timeout: float | None = 60.0,
     ):
         """
         Args:
@@ -89,6 +90,9 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
                 VGAMasterNode.step_rate_hz.
             extra_args: Further key=value pairs forwarded to Godot, readable there
                 via VGAMasterNode.get_user_args().
+            exchange_timeout: Seconds step() and reset() wait for Godot before
+                raising TimeoutError; None waits forever. A launched Godot that
+                exits raises RuntimeError within about a second regardless.
         """
         # gymnasium 1.x VectorEnv.__init__ takes no args; set required attributes directly.
         super().__init__()
@@ -111,6 +115,7 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
             obs_channels=obs_channels,
             step_rate_hz=step_rate_hz,
             extra_args=extra_args,
+            exchange_timeout=exchange_timeout,
         )
         try:
             self._client.connect()

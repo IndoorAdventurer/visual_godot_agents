@@ -41,6 +41,7 @@ class MultiIPCClient:
         obs_channels: int | None = None,
         step_rate_hz: int | None = None,
         extra_args: dict[str, str] | None = None,
+        exchange_timeout: float | None = 60.0,
     ):
         if num_envs % num_instances != 0:
             raise ValueError(
@@ -56,9 +57,11 @@ class MultiIPCClient:
 
         # Single-instance keeps the bare name so it matches existing Godot scenes.
         if num_instances == 1:
-            self._shards = [IPCClient(name)]
+            self._shards = [IPCClient(name, exchange_timeout)]
         else:
-            self._shards = [IPCClient(f"{name}_{i}") for i in range(num_instances)]
+            self._shards = [
+                IPCClient(f"{name}_{i}", exchange_timeout) for i in range(num_instances)
+            ]
 
         self._executor: ThreadPoolExecutor | None = None
         atexit.register(self.close)

@@ -1,6 +1,7 @@
 import ctypes
 import mmap
 import subprocess
+import time
 import posix_ipc
 import numpy as np
 from dataclasses import dataclass
@@ -37,6 +38,9 @@ class _Header(ctypes.Structure):
     ]
 
 _HEADER_SIZE = ctypes.sizeof(_Header)
+
+# Seconds between checks on Godot while waiting on env_ready.
+_POLL_INTERVAL = 1.0
 
 
 def _env_indices(env_idx: int | np.ndarray | None, num_envs: int) -> np.ndarray:
@@ -78,6 +82,9 @@ class IPCClient:
     instance is returned every call; its arrays are updated in-place by Godot
     between steps.
 
+    step() and reset() raise TimeoutError after exchange_timeout seconds without
+    a reply; any wait raises RuntimeError if the launched Godot exits.
+
     Usage:
     ```
     with IPCClient("my_env") as client:
@@ -89,8 +96,9 @@ class IPCClient:
     ```
     """
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, exchange_timeout: float | None = 60.0):
         self._name = name
+        self._exchange_timeout = exchange_timeout
         self._closed = False
         self._process: subprocess.Popen | None = None
 
@@ -188,7 +196,7 @@ class IPCClient:
         layout. Call once, then reset() before stepping. Messages sent in
         between reach Godot before that first reset.
         """
-        self._env_ready.acquire()
+        self._wait_env_ready(None)
         shm = posix_ipc.SharedMemory(f"/{self._name}")
         self._mem = mmap.mmap(shm.fd, shm.size)
         shm.close_fd()
@@ -207,7 +215,7 @@ class IPCClient:
             )
         self._write_actions(actions)
         self._act_ready.release()
-        self._env_ready.acquire()
+        self._wait_env_ready(self._exchange_timeout)
         return self._state
 
     def send_message(
@@ -248,7 +256,7 @@ class IPCClient:
 
         self._actions_buf[:] = 0
         self._act_ready.release()
-        self._env_ready.acquire()
+        self._wait_env_ready(self._exchange_timeout)
         return self._state
 
     def close(self) -> None:
@@ -278,6 +286,22 @@ class IPCClient:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+    def _wait_env_ready(self, timeout: float | None) -> None:
+        """Acquire env_ready, checking on Godot every _POLL_INTERVAL seconds."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            try:
+                self._env_ready.acquire(_POLL_INTERVAL)
+                return
+            except posix_ipc.BusyError:
+                pass
+            if self._process is not None:
+                code = self._process.poll()
+                if code is not None:
+                    raise RuntimeError(f"Godot ({self._name}) exited with code {code}")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"Godot ({self._name}) did not reply within {timeout} s")
 
     def _init_layout(self) -> None:
         """Parse header, compute offsets, and create shared-memory-backed numpy views."""
