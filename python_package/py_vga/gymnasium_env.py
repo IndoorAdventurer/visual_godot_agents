@@ -268,10 +268,19 @@ def _parse_action_space(space: gymnasium.Space) -> tuple[np.dtype, int]:
     if isinstance(space, gymnasium.spaces.Box):
         return np.dtype(space.dtype), gym_utils.flatdim(space)
     if isinstance(space, gymnasium.spaces.MultiDiscrete):
+        _check_uint8_range(space, space.start, space.start + space.nvec - 1)
         return np.dtype(np.uint8), len(space.nvec)
     if isinstance(space, gymnasium.spaces.Discrete):
+        _check_uint8_range(space, space.start, space.start + space.n - 1)
         return np.dtype(np.uint8), 1
     raise TypeError(
         f"Unsupported action space type {type(space).__name__}. "
         "Use Box, MultiDiscrete, or Discrete."
     )
+
+def _check_uint8_range(space: gymnasium.Space, low: Any, high: Any) -> None:
+    """Raise ValueError unless every value from low to high fits in a uint8."""
+    if np.min(low) < 0 or np.max(high) > 255:
+        raise ValueError(
+            f"{space} has values outside 0..255; discrete actions are sent as uint8"
+        )
