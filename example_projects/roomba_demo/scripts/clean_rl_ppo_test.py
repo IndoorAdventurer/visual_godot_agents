@@ -185,25 +185,18 @@ if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() and args.cuda else "cpu")
 
     # env setup
-    # 4 channels (RGBA) to match Godot's readback; alpha is unused — dropped in Agent._preprocess
-    obs_space = gym.spaces.Box(
-        low=0, high=255,
-        shape=(args.obs_height, args.obs_width, args.obs_channels),
-        dtype=np.uint8,
-    )
     # 3 continuous actions (forward/back, strafe, turn); bounds are informational — PPO samples unboundedly
     act_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(3,), dtype=np.float32)
     envs = GodotVectorEnv(
         name="roomba",
         num_envs=args.num_envs,
-        observation_space=obs_space,
         action_space=act_space,
-        num_instances=args.num_instances,
-        godot_binary=args.godot_binary,
-        project_path=args.project_path or None,
         obs_width=args.obs_width,
         obs_height=args.obs_height,
         obs_channels=args.obs_channels,
+        num_instances=args.num_instances,
+        godot_binary=args.godot_binary,
+        project_path=args.project_path or None,
         step_rate_hz=args.step_rate_hz,
     )
 

@@ -20,6 +20,7 @@ import gymnasium
 import gymnasium.spaces.utils as gym_utils
 from gymnasium.vector import AutoresetMode
 from gymnasium.vector.utils import batch_space
+from collections.abc import Sequence
 from typing import Any
 
 from .multi_ipc_client import MultiIPCClient
@@ -29,8 +30,9 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
     """
     Wraps MultiIPCClient as a gymnasium VectorEnv.
 
-    Observation space is per-environment. Pass a Box for visual-only obs, or a
-    Dict{"visual": Box, "scalar": Box} when include_scalar_obs=True.
+    Observations are the visual uint8 (H, W, C) Box alone, or a Dict with "visual"
+    plus one entry per scalar field when scalar_obs is given. H, W and C come from
+    Godot's header.
 
     The constructor blocks until Godot is ready. If godot_binary is None, Godot is
     not launched and the caller starts it by hand (only valid for num_instances=1).
@@ -49,15 +51,15 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         self,
         name: str,
         num_envs: int,
-        observation_space: gymnasium.Space,
         action_space: gymnasium.Space,
-        include_scalar_obs: bool = False,
-        num_instances: int = 1,
-        godot_binary: str | None = None,
-        project_path: str | None = None,
+        *,
         obs_width: int | None = None,
         obs_height: int | None = None,
         obs_channels: int | None = None,
+        scalar_obs: Sequence[tuple[str, gymnasium.spaces.Box]] = (),
+        num_instances: int = 1,
+        godot_binary: str | None = None,
+        project_path: str | None = None,
         step_rate_hz: int | None = None,
         extra_args: dict[str, str] | None = None,
     ):
@@ -67,19 +69,24 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
                 With num_instances > 1 each shard gets a "<name>_<i>" suffix.
             num_envs: Total environments across all instances. Must divide evenly
                 by num_instances.
-            observation_space: Per-environment space. Box for visual-only, or
-                Dict{"visual": Box, "scalar": Box} with include_scalar_obs=True.
-                Cross-checked against Godot's header on construction.
             action_space: Per-environment Box, MultiDiscrete or Discrete.
-            include_scalar_obs: Whether the env also reports a scalar block.
+            obs_width: Width in pixels of each env's visual observation. None
+                keeps the scene's VGAMasterNode.obs_resolution.
+            obs_height: Height in pixels of each env's visual observation. None
+                keeps the scene's VGAMasterNode.obs_resolution.
+            obs_channels: Channels per pixel, 1 to 4, kept from RGBA in order
+                (3 = RGB). None keeps the scene's VGAMasterNode.obs_channels.
+            scalar_obs: The scalar block's fields as (name, 1-D Box) pairs, in
+                the order Godot packs them; each is read as its Box's dtype.
+                Empty means no scalar obs.
             num_instances: Godot processes to shard num_envs across. Requires
                 godot_binary above 1.
             godot_binary: Godot executable to launch. None means the caller starts
                 Godot itself, which is only valid for num_instances=1.
             project_path: Passed as --path; omit for an exported executable.
-            obs_width, obs_height, obs_channels, step_rate_hz: VGAMasterNode
-                property overrides, forwarded only when not None. Godot otherwise
-                uses whatever the scene sets.
+            step_rate_hz: Physics ticks per second; each step() advances the
+                simulation by 1 / step_rate_hz seconds. None keeps the scene's
+                VGAMasterNode.step_rate_hz.
             extra_args: Further key=value pairs forwarded to Godot, readable there
                 via VGAMasterNode.get_user_args().
         """
@@ -87,12 +94,10 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         super().__init__()
         self.metadata = dict(self.metadata)
         self.num_envs = num_envs
-        self.single_observation_space = observation_space
         self.single_action_space = action_space
-        self.observation_space = batch_space(observation_space, num_envs)
         self.action_space = batch_space(action_space, num_envs)
 
-        self._include_scalar_obs = include_scalar_obs
+        self._scalar_dtype = _scalar_dtype(scalar_obs)
         self._action_dtype, self._action_flat_dim = _parse_action_space(action_space)
 
         self._client = MultiIPCClient(
@@ -113,6 +118,17 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         except BaseException:
             self._client.close()
             raise
+
+        c = self._client
+        observation_space: gymnasium.Space = gymnasium.spaces.Box(
+            0, 255, (c.visual_height, c.visual_width, c.visual_channels), np.uint8
+        )
+        if scalar_obs:
+            observation_space = gymnasium.spaces.Dict(
+                {"visual": observation_space, **dict(scalar_obs)}
+            )
+        self.single_observation_space = observation_space
+        self.observation_space = batch_space(observation_space, num_envs)
 
     def reset(
         self,
@@ -178,12 +194,13 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
     # ------------------------------------------------------------------
 
     def _get_obs(self) -> Any:
-        if self._include_scalar_obs:
-            return {
-                "visual": self._state.visual_obs,
-                "scalar": self._state.scalar_obs,
-            }
-        return self._state.visual_obs
+        if self._scalar_dtype is None:
+            return self._state.visual_obs
+        fields = self._state.scalar_obs.view(self._scalar_dtype)[:, 0]
+        return {
+            "visual": self._state.visual_obs,
+            **{name: fields[name] for name in self._scalar_dtype.names},
+        }
 
     def _encode_actions(self, actions: np.ndarray) -> np.ndarray:
         """Convert actions from the gymnasium action space dtype to uint8 bytes."""
@@ -195,9 +212,8 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
 
     def _validate_layout(self) -> None:
         """
-        Cross-check that the observation/action spaces match what Godot's header
-        reports. Raises ValueError on any mismatch so stale space definitions are
-        caught immediately rather than causing silent wrong-shape training runs.
+        Check num_envs, the scalar fields and the action space against Godot's
+        header. Raises ValueError on any mismatch.
         """
         c = self._client
 
@@ -207,25 +223,12 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
                 f"but Godot reports {c.num_envs}"
             )
 
-        # Visual obs
-        visual_space = (
-            self.single_observation_space["visual"]
-            if self._include_scalar_obs
-            else self.single_observation_space
-        )
-        expected_visual = (c.visual_height, c.visual_width, c.visual_channels)
-        if visual_space.shape != expected_visual:
-            raise ValueError(
-                f"visual obs shape mismatch: space has {visual_space.shape}, "
-                f"Godot reports {expected_visual}"
-            )
-
         # Scalar obs (optional)
-        if self._include_scalar_obs:
-            scalar_space = self.single_observation_space["scalar"]
-            if scalar_space.shape[0] != c.scalar_obs_size:
+        if self._scalar_dtype is not None:
+            if self._scalar_dtype.itemsize != c.scalar_obs_size:
                 raise ValueError(
-                    f"scalar obs size mismatch: space has {scalar_space.shape[0]}, "
+                    f"scalar obs size mismatch: fields take "
+                    f"{self._scalar_dtype.itemsize} bytes, "
                     f"Godot reports {c.scalar_obs_size}"
                 )
 
@@ -238,6 +241,21 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
                 f"{np.dtype(self._action_dtype).itemsize} bytes), "
                 f"Godot reports {c.action_size}"
             )
+
+
+def _scalar_dtype(
+    fields: Sequence[tuple[str, gymnasium.spaces.Box]],
+) -> np.dtype | None:
+    """Packed structured dtype for the scalar block, or None without fields."""
+    if not fields:
+        return None
+    names = [name for name, _ in fields]
+    if "visual" in names or len(set(names)) != len(names):
+        raise ValueError(f"scalar field names must be unique and not 'visual': {names}")
+    for name, box in fields:
+        if not isinstance(box, gymnasium.spaces.Box) or len(box.shape) != 1:
+            raise TypeError(f"scalar field {name!r} must be a 1-D Box, got {box}")
+    return np.dtype([(name, box.dtype, box.shape) for name, box in fields])
 
 
 def _parse_action_space(space: gymnasium.Space) -> tuple[np.dtype, int]:
