@@ -5,7 +5,10 @@ import time
 import posix_ipc
 import numpy as np
 from dataclasses import dataclass
-from typing import Self
+from typing import TYPE_CHECKING, Self
+
+if TYPE_CHECKING:
+    import torch
 
 
 @dataclass
@@ -15,7 +18,7 @@ class EnvState:
     Arrays are updated in-place by Godot each step — copy explicitly if you
     need to retain values across a step() call.
     """
-    visual_obs:  np.ndarray   # (N, H, W, C)  uint8
+    visual_obs:  "np.ndarray | torch.Tensor"  # (N, H, W, C)  uint8; tensor only from MultiIPCClient with obs_device
     scalar_obs:  np.ndarray   # (N, scalar_obs_size)  uint8
     rewards:     np.ndarray   # (N,)                  float32
     terminated:  np.ndarray   # (N,)                  uint8  — natural episode end
@@ -206,6 +209,26 @@ class IPCClient:
     def step(self, actions: np.ndarray) -> EnvState:
         """Write actions, signal Godot, wait for the next state, return it.
         Every env must have been reset at least once."""
+        self.send_step(actions)
+        return self.recv()
+
+    def reset(self, mask: np.ndarray | None = None) -> EnvState:
+        """Force a reset of the flagged envs (all of them when mask is None).
+
+        The request is written into the terminated block — the same bytes Godot
+        reads at the top of its next exchange to decide what to reset, used here
+        in the opposite direction. Godot overwrites them with the post-reset
+        episode state before this call returns.
+
+        Costs one exchange: obs_0 only exists once Godot has rendered it. Actions
+        are zeroed, since anything dispatched into the outgoing episode is wiped
+        by the reset.
+        """
+        self.send_reset(mask)
+        return self.recv()
+
+    def send_step(self, actions: np.ndarray) -> None:
+        """First half of step(): write actions and signal Godot. Follow with recv()."""
         if self._never_reset is None:
             raise RuntimeError("step() called before connect()")
         if self._never_reset.any():
@@ -215,6 +238,23 @@ class IPCClient:
             )
         self._write_actions(actions)
         self._act_ready.release()
+
+    def send_reset(self, mask: np.ndarray | None = None) -> None:
+        """First half of reset(): flag the envs and signal Godot. Follow with recv()."""
+        if self._state is None:
+            raise RuntimeError("reset() called before connect()")
+
+        if mask is None:
+            self._state.terminated[:] = 1
+        else:
+            self._state.terminated[:] = np.asarray(mask, dtype=np.uint8)
+        self._never_reset &= ~self._state.terminated.astype(bool)
+
+        self._actions_buf[:] = 0
+        self._act_ready.release()
+
+    def recv(self) -> EnvState:
+        """Second half of step() and reset(): wait for Godot's reply, return the state."""
         self._wait_env_ready(self._exchange_timeout)
         return self._state
 
@@ -232,32 +272,6 @@ class IPCClient:
         idx = _env_indices(env_idx, self.num_envs)
         self._messages_buf[idx] = data
         self._message_flags[idx] = 1
-
-    def reset(self, mask: np.ndarray | None = None) -> EnvState:
-        """Force a reset of the flagged envs (all of them when mask is None).
-
-        The request is written into the terminated block — the same bytes Godot
-        reads at the top of its next exchange to decide what to reset, used here
-        in the opposite direction. Godot overwrites them with the post-reset
-        episode state before this call returns.
-
-        Costs one exchange: obs_0 only exists once Godot has rendered it. Actions
-        are zeroed, since anything dispatched into the outgoing episode is wiped
-        by the reset.
-        """
-        if self._state is None:
-            raise RuntimeError("reset() called before connect()")
-
-        if mask is None:
-            self._state.terminated[:] = 1
-        else:
-            self._state.terminated[:] = np.asarray(mask, dtype=np.uint8)
-        self._never_reset &= ~self._state.terminated.astype(bool)
-
-        self._actions_buf[:] = 0
-        self._act_ready.release()
-        self._wait_env_ready(self._exchange_timeout)
-        return self._state
 
     def close(self) -> None:
         if self._closed:

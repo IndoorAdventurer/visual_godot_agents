@@ -5,15 +5,17 @@ For num_instances=1 the shard IPC name equals the base name; for N>1 shards are
 named "<base_name>_0" … "<base_name>_{N-1}". Multi-instance (N>1) requires a
 godot_binary since launching N Godot processes manually is not supported.
 
-connect() and step() fan out to all shards in parallel when N>1 (semaphore waits
-release the GIL so threading is sufficient). _merge() allocates a fresh EnvState
-each call so callers own the returned arrays and can store them safely without an
-extra copy.
+step() and reset() signal every shard first, then wait for each in turn, so the
+shards run concurrently and the wait is set by the slowest. _merge() allocates a
+fresh EnvState each call so callers own the returned arrays and can store them
+safely without an extra copy.
+
+With obs_device set, visual_obs is a torch uint8 tensor on that CUDA device,
+uploaded straight from shared memory (py_vga.cuda_upload); requires torch.
 """
 
 import atexit
 from typing import Self
-from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from .ipc_client import IPCClient, EnvState, _as_message, _env_indices
@@ -42,6 +44,7 @@ class MultiIPCClient:
         step_rate_hz: int | None = None,
         extra_args: dict[str, str] | None = None,
         exchange_timeout: float | None = 60.0,
+        obs_device: str | None = None,
     ):
         if num_envs % num_instances != 0:
             raise ValueError(
@@ -63,7 +66,10 @@ class MultiIPCClient:
                 IPCClient(f"{name}_{i}", exchange_timeout) for i in range(num_instances)
             ]
 
-        self._executor: ThreadPoolExecutor | None = None
+        self._upload = None
+        if obs_device is not None:
+            from .cuda_upload import CudaUpload  # local import: torch is an optional dependency
+            self._upload = CudaUpload(obs_device)
         atexit.register(self.close)
 
         # Layout — populated on connect().
@@ -93,9 +99,9 @@ class MultiIPCClient:
                 )
 
     def connect(self) -> None:
-        """Connect to all shards (in parallel if N>1) and read the layout.
-        Call reset() before stepping."""
-        self._run_parallel(lambda shard: shard.connect())
+        """Connect to all shards and read the layout. Call reset() before stepping."""
+        for shard in self._shards:
+            shard.connect()
 
         s0 = self._shards[0]
         self.visual_obs_size = s0.visual_obs_size
@@ -107,14 +113,17 @@ class MultiIPCClient:
         self.info_size       = s0.info_size
         self.message_size    = s0.message_size
 
+        if self._upload is not None:
+            for shard in self._shards:
+                self._upload.register(shard._state.visual_obs)
+
     def step(self, actions: np.ndarray) -> EnvState:
         """Fan out actions to all shards, wait for results, return a fresh combined state."""
+        self._release_upload()
         n = self._envs_per_shard
-        shard_states = self._run_parallel(
-            lambda shard, i=None: shard.step(actions[i * n:(i + 1) * n]),
-            pass_index=True,
-        )
-        return self._merge(shard_states)
+        for i, shard in enumerate(self._shards):
+            shard.send_step(actions[i * n:(i + 1) * n])
+        return self._merge([shard.recv() for shard in self._shards])
 
     def send_message(
         self, data: bytes | np.ndarray, env_idx: int | np.ndarray | None = None
@@ -132,19 +141,16 @@ class MultiIPCClient:
 
     def reset(self, mask: np.ndarray | None = None) -> EnvState:
         """Force a reset on every shard, wait for results, return a fresh combined state."""
+        self._release_upload()
         n = self._envs_per_shard
-        shard_states = self._run_parallel(
-            lambda shard, i=None: shard.reset(
-                None if mask is None else mask[i * n:(i + 1) * n]
-            ),
-            pass_index=True,
-        )
-        return self._merge(shard_states)
+        for i, shard in enumerate(self._shards):
+            shard.send_reset(None if mask is None else mask[i * n:(i + 1) * n])
+        return self._merge([shard.recv() for shard in self._shards])
 
     def close(self) -> None:
-        if self._executor is not None:
-            self._executor.shutdown(wait=False)
-            self._executor = None
+        if self._upload is not None:
+            self._upload.close()
+            self._upload = None
         for shard in self._shards:
             shard.close()
 
@@ -158,27 +164,20 @@ class MultiIPCClient:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _run_parallel(self, fn, pass_index: bool = False) -> list:
-        """Call fn(shard) — or fn(shard, i) when pass_index=True — for every shard.
-        Uses a ThreadPoolExecutor for N>1; calls directly for N=1."""
-        if len(self._shards) == 1:
-            shard = self._shards[0]
-            return [fn(shard, 0) if pass_index else fn(shard)]
-
-        if self._executor is None:
-            self._executor = ThreadPoolExecutor(max_workers=len(self._shards))
-
-        if pass_index:
-            futures = [self._executor.submit(fn, shard, i) for i, shard in enumerate(self._shards)]
-        else:
-            futures = [self._executor.submit(fn, shard) for shard in self._shards]
-        return [f.result() for f in futures]
+    def _release_upload(self) -> None:
+        """Wait for the last upload to finish reading shared memory."""
+        if self._upload is not None:
+            self._upload.wait()
 
     def _merge(self, shard_states: list[EnvState]) -> EnvState:
         """Allocate a fresh EnvState and copy each shard's slice into it."""
         n = self._envs_per_shard
+        if self._upload is not None:
+            visual_obs = self._upload.upload([s.visual_obs for s in shard_states])
+        else:
+            visual_obs = np.empty((self.num_envs, self.visual_height, self.visual_width, self.visual_channels), dtype=np.uint8)
         state = EnvState(
-            visual_obs= np.empty((self.num_envs, self.visual_height, self.visual_width, self.visual_channels), dtype=np.uint8),
+            visual_obs= visual_obs,
             scalar_obs= np.empty((self.num_envs, self.scalar_obs_size), dtype=np.uint8),
             rewards=    np.empty((self.num_envs,), dtype=np.float32),
             terminated= np.empty((self.num_envs,), dtype=np.uint8),
@@ -187,7 +186,8 @@ class MultiIPCClient:
         )
         for i, s in enumerate(shard_states):
             lo, hi = i * n, (i + 1) * n
-            state.visual_obs[lo:hi] = s.visual_obs
+            if self._upload is None:
+                state.visual_obs[lo:hi] = s.visual_obs
             state.scalar_obs[lo:hi] = s.scalar_obs
             state.rewards[lo:hi]    = s.rewards
             state.terminated[lo:hi] = s.terminated

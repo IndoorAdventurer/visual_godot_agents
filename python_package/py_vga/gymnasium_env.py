@@ -32,7 +32,8 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
 
     Observations are the visual uint8 (H, W, C) Box alone, or a Dict with "visual"
     plus one entry per scalar field when scalar_obs is given. H, W and C come from
-    Godot's header.
+    Godot's header. With obs_device set, every observation leaf is a torch tensor on
+    that device instead of a numpy array; rewards, flags and info stay numpy.
 
     The constructor blocks until Godot is ready. If godot_binary is None, Godot is
     not launched and the caller starts it by hand (only valid for num_instances=1).
@@ -63,6 +64,7 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         step_rate_hz: int | None = None,
         extra_args: dict[str, str] | None = None,
         exchange_timeout: float | None = 60.0,
+        obs_device: str | None = None,
     ):
         """
         Args:
@@ -93,6 +95,8 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
             exchange_timeout: Seconds step() and reset() wait for Godot before
                 raising TimeoutError; None waits forever. A launched Godot that
                 exits raises RuntimeError within about a second regardless.
+            obs_device: CUDA device to return observations on, e.g. "cuda".
+                Requires torch. None returns numpy arrays.
         """
         # gymnasium 1.x VectorEnv.__init__ takes no args; set required attributes directly.
         super().__init__()
@@ -116,7 +120,14 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
             step_rate_hz=step_rate_hz,
             extra_args=extra_args,
             exchange_timeout=exchange_timeout,
+            obs_device=obs_device,
         )
+        self._scalar_to_device = None
+        if obs_device is not None:
+            import torch  # local import: torch is an optional dependency
+
+            # Scalar fields are tiny, so a plain CPU decode and blocking upload suffices.
+            self._scalar_to_device = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(obs_device)
         try:
             self._client.connect()
             self._validate_layout()
@@ -202,9 +213,10 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         if self._scalar_dtype is None:
             return self._state.visual_obs
         fields = self._state.scalar_obs.view(self._scalar_dtype)[:, 0]
+        convert = self._scalar_to_device or (lambda a: a)
         return {
             "visual": self._state.visual_obs,
-            **{name: fields[name] for name in self._scalar_dtype.names},
+            **{name: convert(fields[name]) for name in self._scalar_dtype.names},
         }
 
     def _encode_actions(self, actions: np.ndarray) -> np.ndarray:
