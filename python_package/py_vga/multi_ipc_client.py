@@ -6,7 +6,9 @@ named "<base_name>_0" … "<base_name>_{N-1}". Multi-instance (N>1) requires a
 godot_binary since launching N Godot processes manually is not supported.
 
 step() and reset() signal every shard first, then wait for each in turn, so the
-shards run concurrently and the wait is set by the slowest. _merge() allocates a
+shards run concurrently and the wait is set by the slowest. Results are merged in
+shard order, so the output never depends on which shard finishes first: stepping is
+deterministic whenever the envs themselves are. _merge() allocates a
 fresh EnvState each call so callers own the returned arrays and can store them
 safely without an extra copy.
 
