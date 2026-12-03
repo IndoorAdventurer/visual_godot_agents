@@ -146,6 +146,9 @@ class IPCClient:
         obs_width: int | None = None,
         obs_height: int | None = None,
         obs_channels: int | None = None,
+        obs_output_size: int | None = None,
+        obs_dispatch_width: int | None = None,
+        obs_dispatch_height: int | None = None,
         step_rate_hz: int | None = None,
         env_index_offset: int | None = None,
         total_num_envs: int | None = None,
@@ -159,7 +162,8 @@ class IPCClient:
         forwarded so Godot connects to this client's shared memory region.
 
         VGAMasterNode property overrides (num_envs, obs_width, obs_height,
-        obs_channels, step_rate_hz) are only forwarded when not None — Godot
+        obs_channels, obs_output_size, obs_dispatch_width, obs_dispatch_height,
+        step_rate_hz) are only forwarded when not None — Godot
         falls back to whatever is set in the scene inspector otherwise.
 
         env_index_offset and total_num_envs place this process's envs among
@@ -182,6 +186,12 @@ class IPCClient:
             passthrough["obs_height"] = str(obs_height)
         if obs_channels is not None:
             passthrough["obs_channels"] = str(obs_channels)
+        if obs_output_size is not None:
+            passthrough["obs_output_size"] = str(obs_output_size)
+        if obs_dispatch_width is not None:
+            passthrough["obs_dispatch_width"] = str(obs_dispatch_width)
+        if obs_dispatch_height is not None:
+            passthrough["obs_dispatch_height"] = str(obs_dispatch_height)
         if step_rate_hz is not None:
             passthrough["step_rate_hz"] = str(step_rate_hz)
         if env_index_offset is not None:

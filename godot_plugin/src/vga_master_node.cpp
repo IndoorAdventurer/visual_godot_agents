@@ -351,16 +351,19 @@ void VGAMasterNode::_apply_cmdline_args() {
         String key = arg.substr(0, eq);
         String val = arg.substr(eq + 1);
 
-        if      (key == "ipc_name")         d_ipc_name         = val;
-        else if (key == "num_envs")         d_num_envs         = val.to_int();
-        else if (key == "obs_width")        d_obs_res.x        = val.to_int();
-        else if (key == "obs_height")       d_obs_res.y        = val.to_int();
-        else if (key == "obs_channels")     d_obs_channels     = val.to_int();
-        else if (key == "step_rate_hz")     d_step_rate_hz     = val.to_int();
-        else if (key == "real_time_mode")   d_real_time_mode   = val.to_int() != 0;
-        else if (key == "env_index_offset") d_env_index_offset = val.to_int();
-        else if (key == "total_num_envs")   d_total_num_envs   = val.to_int();
-        else                                d_user_args[key]   = val;
+        if      (key == "ipc_name")             d_ipc_name            = val;
+        else if (key == "num_envs")             d_num_envs            = val.to_int();
+        else if (key == "obs_width")            d_obs_res.x           = val.to_int();
+        else if (key == "obs_height")           d_obs_res.y           = val.to_int();
+        else if (key == "obs_channels")         d_obs_channels        = val.to_int();
+        else if (key == "obs_output_size")      d_obs_output_size     = val.to_int();
+        else if (key == "obs_dispatch_width")   d_obs_dispatch_size.x = val.to_int();
+        else if (key == "obs_dispatch_height")  d_obs_dispatch_size.y = val.to_int();
+        else if (key == "step_rate_hz")         d_step_rate_hz        = val.to_int();
+        else if (key == "real_time_mode")       d_real_time_mode      = val.to_int() != 0;
+        else if (key == "env_index_offset")     d_env_index_offset    = val.to_int();
+        else if (key == "total_num_envs")       d_total_num_envs      = val.to_int();
+        else                                    d_user_args[key]      = val;
     }
 }
 

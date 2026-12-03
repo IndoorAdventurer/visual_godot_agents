@@ -59,6 +59,9 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         obs_width: int | None = None,
         obs_height: int | None = None,
         obs_channels: int | None = None,
+        obs_output_size: int | None = None,
+        obs_dispatch_width: int | None = None,
+        obs_dispatch_height: int | None = None,
         scalar_obs: Sequence[tuple[str, gymnasium.spaces.Box]] = (),
         num_instances: int = 1,
         godot_binary: str | None = None,
@@ -81,6 +84,12 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
                 keeps the scene's VGAMasterNode.obs_resolution.
             obs_channels: Channels per pixel, 1 to 4, kept from RGBA in order
                 (3 = RGB). None keeps the scene's VGAMasterNode.obs_channels.
+            obs_output_size: Bytes the scene's obs_shader writes per env. None
+                keeps VGAMasterNode.obs_output_size.
+            obs_dispatch_width: Threads the obs_shader is dispatched over in x.
+                None keeps VGAMasterNode.obs_dispatch_size.
+            obs_dispatch_height: Threads the obs_shader is dispatched over in y.
+                None keeps VGAMasterNode.obs_dispatch_size.
             scalar_obs: The scalar block's fields as (name, 1-D Box) pairs, in
                 the order Godot packs them; each is read as its Box's dtype.
                 Empty means no scalar obs.
@@ -119,6 +128,9 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
             obs_width=obs_width,
             obs_height=obs_height,
             obs_channels=obs_channels,
+            obs_output_size=obs_output_size,
+            obs_dispatch_width=obs_dispatch_width,
+            obs_dispatch_height=obs_dispatch_height,
             step_rate_hz=step_rate_hz,
             extra_args=extra_args,
             exchange_timeout=exchange_timeout,

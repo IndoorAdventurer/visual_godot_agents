@@ -25,7 +25,7 @@
 		<method name="get_user_args" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				Returns all command-line arguments passed after [code]--[/code] that were not consumed by [VGAMasterNode] (i.e. everything except [code]ipc_name[/code], [code]num_envs[/code], [code]obs_width[/code], [code]obs_height[/code], [code]obs_channels[/code], [code]step_rate_hz[/code], [code]real_time_mode[/code], [code]env_index_offset[/code], and [code]total_num_envs[/code]). Arguments must be in [code]key=value[/code] format; malformed entries are ignored. Values are always strings — cast as needed.
+				Returns all command-line arguments passed after [code]--[/code] that were not consumed by [VGAMasterNode] (i.e. everything except [code]ipc_name[/code], [code]num_envs[/code], [code]obs_width[/code], [code]obs_height[/code], [code]obs_channels[/code], [code]obs_output_size[/code], [code]obs_dispatch_width[/code], [code]obs_dispatch_height[/code], [code]step_rate_hz[/code], [code]real_time_mode[/code], [code]env_index_offset[/code], and [code]total_num_envs[/code]). Arguments must be in [code]key=value[/code] format; malformed entries are ignored. Values are always strings — cast as needed.
 				[codeblock]
 				var args = $VGAMasterNode.get_user_args()
 				var scenario = args.get("scenario", "id")
@@ -106,10 +106,10 @@
 			[/codeblock]
 		</member>
 		<member name="obs_output_size" type="int" setter="set_obs_output_size" getter="get_obs_output_size" default="0">
-			Bytes [member obs_shader] writes per environment. Must be a positive multiple of 4 when [member obs_shader] is set; ignored otherwise.
+			Bytes [member obs_shader] writes per environment. Must be a positive multiple of 4 when [member obs_shader] is set; ignored otherwise. Can be overridden with the [code]obs_output_size[/code] command-line argument, which [code]GodotVectorEnv[/code] passes for you.
 		</member>
 		<member name="obs_dispatch_size" type="Vector2i" setter="set_obs_dispatch_size" getter="get_obs_dispatch_size" default="Vector2i(0, 0)">
-			Threads [member obs_shader] is dispatched over per environment, rounded up to whole 8×8 workgroups, so the shader must discard threads past this size. [code](0, 0)[/code] uses [member obs_resolution]. Ignored when [member obs_shader] is not set.
+			Threads [member obs_shader] is dispatched over per environment, rounded up to whole 8×8 workgroups, so the shader must discard threads past this size. [code](0, 0)[/code] uses [member obs_resolution]. Ignored when [member obs_shader] is not set. Can be overridden with the [code]obs_dispatch_width[/code] and [code]obs_dispatch_height[/code] command-line arguments, which [code]GodotVectorEnv[/code] passes for you.
 		</member>
 		<member name="ipc_name" type="String" setter="set_ipc_name" getter="get_ipc_name" default="&quot;vga&quot;">
 			Identifier used to name the POSIX shared memory region ([code]/[ipc_name][/code]) and semaphores ([code]/[ipc_name]_env_ready[/code], [code]/[ipc_name]_act_ready[/code]). Must match the name used on the Python side.
