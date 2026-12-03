@@ -24,11 +24,11 @@ namespace godot {
          */
         struct Header {
             uint32_t num_envs;
-            uint32_t visual_obs_size;  // bytes per env (= width * height * channels)
+            uint32_t visual_obs_size;  // bytes per env
             uint32_t scalar_obs_size;  // bytes per env
             uint32_t action_size;      // bytes per env
-            uint32_t visual_width;
-            uint32_t visual_height;
+            uint32_t visual_width;     // 0 with a user obs_shader, as are
+            uint32_t visual_height;    // height and channels
             uint32_t visual_channels;
             uint32_t info_size;        // bytes per env
             uint32_t message_size;     // bytes per env
@@ -43,7 +43,7 @@ namespace godot {
         uint32_t d_visual_width      = 0;
         uint32_t d_visual_height     = 0;
         uint32_t d_visual_channels   = 0;
-        size_t d_visual_obs_size     = 0;  // width * height * channels
+        size_t d_visual_obs_size     = 0;  // bytes per env
         size_t d_scalar_obs_size     = 0;
         size_t d_action_size         = 0;
         size_t d_info_size           = 0;
@@ -88,8 +88,11 @@ namespace godot {
              *
              * @param name              Name for POSIX IPC sems + shm
              * @param num_envs          Number of parallel environments.
-             * @param visual_res        The resolution of visual outputs
-             * @param visual_channels   Output channels per pixel (1–4).
+             * @param visual_res        Viewport resolution.
+             * @param visual_channels   Output channels per pixel (1–4); built-in shader only.
+             * @param obs_shader        Packing shader; null selects the built-in copy shader.
+             * @param obs_output_size   Bytes obs_shader writes per env; user shader only.
+             * @param obs_dispatch_size Threads per env for obs_shader; (0, 0) means visual_res.
              * @param agents            One VGAAgentNode* per environment, in env order.
              * @param viewports         One subviewport per environment
              * @param present_frames    Swap buffers after each draw. Required when the
@@ -101,6 +104,9 @@ namespace godot {
                 size_t num_envs,
                 Vector2i visual_res,
                 uint32_t visual_channels,
+                const Ref<RDShaderFile> &obs_shader,
+                uint32_t obs_output_size,
+                Vector2i obs_dispatch_size,
                 const std::vector<VGAAgentNode *> &agents,
                 const std::vector<SubViewport *> &viewports,
                 bool present_frames

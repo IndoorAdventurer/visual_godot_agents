@@ -29,7 +29,7 @@ class MultiIPCClient:
 
     Presents the same connect() / step() / reset() / close() interface as IPCClient.
     Layout attributes (num_envs, visual_width, visual_height, visual_channels,
-    scalar_obs_size, action_size, info_size, message_size) are populated after
+    visual_shape, scalar_obs_size, action_size, info_size, message_size) are populated after
     connect().
     """
 
@@ -80,6 +80,7 @@ class MultiIPCClient:
         self.visual_width    = 0
         self.visual_height   = 0
         self.visual_channels = 0
+        self.visual_shape: tuple[int, ...] = ()
         self.scalar_obs_size = 0
         self.action_size     = 0
         self.info_size       = 0
@@ -110,6 +111,7 @@ class MultiIPCClient:
         self.visual_width    = s0.visual_width
         self.visual_height   = s0.visual_height
         self.visual_channels = s0.visual_channels
+        self.visual_shape    = s0.visual_shape
         self.scalar_obs_size = s0.scalar_obs_size
         self.action_size     = s0.action_size
         self.info_size       = s0.info_size
@@ -177,7 +179,7 @@ class MultiIPCClient:
         if self._upload is not None:
             visual_obs = self._upload.upload([s.visual_obs for s in shard_states])
         else:
-            visual_obs = np.empty((self.num_envs, self.visual_height, self.visual_width, self.visual_channels), dtype=np.uint8)
+            visual_obs = np.empty((self.num_envs, *self.visual_shape), dtype=np.uint8)
         state = EnvState(
             visual_obs= visual_obs,
             scalar_obs= np.empty((self.num_envs, self.scalar_obs_size), dtype=np.uint8),

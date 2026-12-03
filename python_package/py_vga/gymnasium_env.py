@@ -32,7 +32,9 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
 
     Observations are the visual uint8 (H, W, C) Box alone, or a Dict with "visual"
     plus one entry per scalar field when scalar_obs is given. H, W and C come from
-    Godot's header. With obs_device set, every observation leaf is a torch tensor on
+    Godot's header. With a user obs_shader in Godot the visual Box is the raw bytes,
+    (obs_output_size,); override _visual_space and _decode_visual to reinterpret
+    them. With obs_device set, every observation leaf is a torch tensor on
     that device instead of a numpy array; rewards, flags and info stay numpy.
 
     The constructor blocks until Godot is ready. If godot_binary is None, Godot is
@@ -135,10 +137,7 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
             self._client.close()
             raise
 
-        c = self._client
-        observation_space: gymnasium.Space = gymnasium.spaces.Box(
-            0, 255, (c.visual_height, c.visual_width, c.visual_channels), np.uint8
-        )
+        observation_space = self._visual_space()
         if scalar_obs:
             observation_space = gymnasium.spaces.Dict(
                 {"visual": observation_space, **dict(scalar_obs)}
@@ -205,17 +204,34 @@ class GodotVectorEnv(gymnasium.vector.VectorEnv):
         """
         return {"data": data} if data.shape[1] else {}
 
+    def _visual_space(self) -> gymnasium.Space:
+        """
+        The per-env space of the visual observation _decode_visual returns.
+        Called once, after connecting. The default is a uint8 Box of the
+        client's visual_shape.
+        """
+        return gymnasium.spaces.Box(0, 255, self._client.visual_shape, np.uint8)
+
+    def _decode_visual(self, data: Any) -> Any:
+        """
+        Turn the visual block into the visual observation. data is
+        (num_envs, *visual_shape) uint8, a numpy array or, with obs_device, a
+        torch tensor. The default returns it unchanged.
+        """
+        return data
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
 
     def _get_obs(self) -> Any:
+        visual = self._decode_visual(self._state.visual_obs)
         if self._scalar_dtype is None:
-            return self._state.visual_obs
+            return visual
         fields = self._state.scalar_obs.view(self._scalar_dtype)[:, 0]
         convert = self._scalar_to_device or (lambda a: a)
         return {
-            "visual": self._state.visual_obs,
+            "visual": visual,
             **{name: convert(fields[name]) for name in self._scalar_dtype.names},
         }
 

@@ -26,6 +26,9 @@ namespace godot {
         int d_num_envs;               // Number of parallel environments
         Vector2i d_obs_res;           // Resolution of observation space
         int d_obs_channels;           // Bytes per pixel handed to Python (1-4, RGBA order)
+        Ref<RDShaderFile> d_obs_shader; // User packing shader; null = built-in copy
+        int d_obs_output_size;        // Bytes per env written by d_obs_shader
+        Vector2i d_obs_dispatch_size; // Threads per env for d_obs_shader; (0, 0) = obs_res
         String d_ipc_name;            // Shared name for SHM region and semaphores
         int d_step_rate_hz;           // Fixed physics tick rate exposed to Python as 1/step_rate_hz delta
         bool d_real_time_mode;        // Pace the loop to the wall clock and present a window
@@ -52,6 +55,12 @@ namespace godot {
             Vector2i get_obs_res() const;
             void set_obs_channels(int p_channels);
             int get_obs_channels() const;
+            void set_obs_shader(const Ref<RDShaderFile> &p_shader);
+            Ref<RDShaderFile> get_obs_shader() const;
+            void set_obs_output_size(int p_size);
+            int get_obs_output_size() const;
+            void set_obs_dispatch_size(Vector2i p_size);
+            Vector2i get_obs_dispatch_size() const;
             void set_ipc_name(const String &p_name);
             String get_ipc_name() const;
             void set_step_rate_hz(int p_hz);
@@ -64,6 +73,7 @@ namespace godot {
 
         protected:
             static void _bind_methods();
+            void _validate_property(PropertyInfo &p_property) const;
 
         private:
             /**

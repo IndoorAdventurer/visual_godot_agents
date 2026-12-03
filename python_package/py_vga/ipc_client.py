@@ -18,7 +18,7 @@ class EnvState:
     Arrays are updated in-place by Godot each step — copy explicitly if you
     need to retain values across a step() call.
     """
-    visual_obs:  "np.ndarray | torch.Tensor"  # (N, H, W, C)  uint8; tensor only from MultiIPCClient with obs_device
+    visual_obs:  "np.ndarray | torch.Tensor"  # (N, *visual_shape)  uint8; tensor only from MultiIPCClient with obs_device
     scalar_obs:  np.ndarray   # (N, scalar_obs_size)  uint8
     rewards:     np.ndarray   # (N,)                  float32
     terminated:  np.ndarray   # (N,)                  uint8  — natural episode end
@@ -126,6 +126,7 @@ class IPCClient:
         self.visual_width:    int = 0
         self.visual_height:   int = 0
         self.visual_channels: int = 0
+        self.visual_shape:    tuple[int, ...] = ()  # per env: (H, W, C), or (visual_obs_size,) with a user obs_shader
         self.scalar_obs_size: int = 0
         self.action_size:     int = 0
         self.info_size:       int = 0
@@ -325,6 +326,10 @@ class IPCClient:
         self.visual_width    = header.visual_width
         self.visual_height   = header.visual_height
         self.visual_channels = header.visual_channels
+        self.visual_shape    = (
+            (self.visual_height, self.visual_width, self.visual_channels)
+            if self.visual_width else (self.visual_obs_size,)
+        )
         self.scalar_obs_size = header.scalar_obs_size
         self.action_size     = header.action_size
         self.info_size       = header.info_size
@@ -343,7 +348,7 @@ class IPCClient:
         view = lambda offset, dtype, shape: np.ndarray(shape=shape, dtype=dtype, buffer=self._mem, offset=offset)
 
         self._state = EnvState(
-            visual_obs= view(visual_obs_off,  np.uint8,   (self.num_envs, self.visual_height, self.visual_width, self.visual_channels)),
+            visual_obs= view(visual_obs_off,  np.uint8,   (self.num_envs, *self.visual_shape)),
             scalar_obs= view(scalar_obs_off,  np.uint8,   (self.num_envs, self.scalar_obs_size)),
             rewards=    view(rewards_off,      np.float32, (self.num_envs,)),
             terminated= view(terminated_off,  np.uint8,   (self.num_envs,)),

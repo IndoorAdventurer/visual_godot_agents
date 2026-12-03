@@ -40,10 +40,75 @@
 			Number of parallel environment instances to run.
 		</member>
 		<member name="obs_resolution" type="Vector2i" setter="set_obs_res" getter="get_obs_res" default="Vector2i(128, 128)">
-			Width and height of the visual observation rendered by each SubViewport. Determines the size of the visual observation block in shared memory.
+			Width and height each SubViewport renders at. Without [member obs_shader], this is also the width and height of the visual observation handed to Python.
 		</member>
 		<member name="obs_channels" type="int" setter="set_obs_channels" getter="get_obs_channels" default="4">
-			Bytes per pixel of the visual observation handed to Python, 1 to 4. SubViewports always render RGBA8; this truncates the readback, so 1 keeps R, 2 keeps RG, 3 keeps RGB. Lowering it shrinks the visual observation block in shared memory and the per-step PCIe transfer proportionally.
+			Bytes per pixel of the visual observation handed to Python, 1 to 4. SubViewports always render RGBA8; this truncates the readback, so 1 keeps R, 2 keeps RG, 3 keeps RGB. Lowering it shrinks the visual observation block in shared memory and the per-step PCIe transfer proportionally. Ignored when [member obs_shader] is set.
+		</member>
+		<member name="obs_shader" type="RDShaderFile" setter="set_obs_shader" getter="get_obs_shader">
+			Compute shader that replaces the built-in copy from each SubViewport into the visual observation block, so you can reduce a frame on the GPU (pooling, cropping, converting to floats) before it is read back. Leave empty to hand Python the frame as rendered.
+			The shader runs once per environment per step. It writes [member obs_output_size] bytes per environment, which Python receives as raw [code]uint8[/code] with shape [code](num_envs, obs_output_size)[/code]; reinterpret them on the Python side. It is dispatched over [member obs_dispatch_size] threads and must declare exactly this interface:
+			[codeblock]
+			layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+			layout(push_constant, std430) uniform PushConstants {
+			    uint out_offset; // byte offset of this environment's output
+			    uint out_size;   // obs_output_size
+			    uint src_width;  // obs_resolution
+			    uint src_height;
+			} pc;
+
+			// This environment's SubViewport, RGBA in [lb]0, 1].
+			layout(set = 0, binding = 0) uniform sampler2D src_tex;
+			// All environments' outputs. Declare any element type; out_offset is in bytes.
+			layout(set = 0, binding = 1, std430) writeonly buffer OutputBuffer { ... } out_buf;
+			[/codeblock]
+			Writing outside [code][lb]out_offset, out_offset + out_size)[/code] silently corrupts another environment's observation; VGA cannot check this.
+			This example max-pools R and average-pools G of a 256×256 viewport in 4×4 blocks, with [member obs_dispatch_size] [code](64, 64)[/code] and [member obs_output_size] [code]64 * 64 * 2 = 8192[/code]:
+			[codeblock]
+			#[compute]
+			#version 450
+			#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+
+			layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+			layout(push_constant, std430) uniform PushConstants {
+			    uint out_offset;
+			    uint out_size;
+			    uint src_width;
+			    uint src_height;
+			} pc;
+
+			layout(set = 0, binding = 0) uniform sampler2D src_tex;
+			layout(set = 0, binding = 1, std430) writeonly buffer OutputBuffer {
+			    uint8_t data[];
+			} out_buf;
+
+			void main() {
+			    uvec2 o = gl_GlobalInvocationID.xy;
+			    if (o.x >= 64u || o.y >= 64u) return;
+
+			    float r_max = 0.0;
+			    float g_sum = 0.0;
+			    for (int dy = 0; dy &lt; 4; ++dy) {
+			        for (int dx = 0; dx &lt; 4; ++dx) {
+			            vec4 c = texelFetch(src_tex, ivec2(o * 4u) + ivec2(dx, dy), 0);
+			            r_max = max(r_max, c.r);
+			            g_sum += c.g;
+			        }
+			    }
+
+			    uint base = pc.out_offset + (o.y * 64u + o.x) * 2u;
+			    out_buf.data[base + 0u] = uint8_t(uint(round(r_max * 255.0)));
+			    out_buf.data[base + 1u] = uint8_t(uint(round(g_sum / 16.0 * 255.0)));
+			}
+			[/codeblock]
+		</member>
+		<member name="obs_output_size" type="int" setter="set_obs_output_size" getter="get_obs_output_size" default="0">
+			Bytes [member obs_shader] writes per environment. Must be a positive multiple of 4 when [member obs_shader] is set; ignored otherwise.
+		</member>
+		<member name="obs_dispatch_size" type="Vector2i" setter="set_obs_dispatch_size" getter="get_obs_dispatch_size" default="Vector2i(0, 0)">
+			Threads [member obs_shader] is dispatched over per environment, rounded up to whole 8×8 workgroups, so the shader must discard threads past this size. [code](0, 0)[/code] uses [member obs_resolution]. Ignored when [member obs_shader] is not set.
 		</member>
 		<member name="ipc_name" type="String" setter="set_ipc_name" getter="get_ipc_name" default="&quot;vga&quot;">
 			Identifier used to name the POSIX shared memory region ([code]/[ipc_name][/code]) and semaphores ([code]/[ipc_name]_env_ready[/code], [code]/[ipc_name]_act_ready[/code]). Must match the name used on the Python side.

@@ -18,6 +18,9 @@ VGAMasterNode::VGAMasterNode()
     d_num_envs(2),
     d_obs_res(128, 128),
     d_obs_channels(4),
+    d_obs_shader(),
+    d_obs_output_size(0),
+    d_obs_dispatch_size(0, 0),
     d_ipc_name("vga"),
     d_step_rate_hz(30),
     d_real_time_mode(false),
@@ -54,7 +57,9 @@ void VGAMasterNode::_ready() {
     }
 
     if (!d_ipc.initialize(d_ipc_name, static_cast<size_t>(d_num_envs), d_obs_res,
-                          static_cast<uint32_t>(d_obs_channels), agents, subviewports,
+                          static_cast<uint32_t>(d_obs_channels), d_obs_shader,
+                          static_cast<uint32_t>(d_obs_output_size), d_obs_dispatch_size,
+                          agents, subviewports,
                           d_real_time_mode)) {
         ERR_PRINT("VGAMasterNode: IPCController initialization failed. Quitting.");
         _discard_envs(subviewports);
@@ -101,8 +106,11 @@ PackedStringArray VGAMasterNode::_get_configuration_warnings() const {
     if (d_obs_res.x <= 0 or d_obs_res.y < 0)
         warnings.push_back("Observation space resolution must be positive.");
 
-    if (d_obs_channels < 1 or d_obs_channels > 4)
+    if (d_obs_shader.is_null() and (d_obs_channels < 1 or d_obs_channels > 4))
         warnings.push_back("Observation channels must be between 1 and 4.");
+
+    if (d_obs_shader.is_valid() and (d_obs_output_size <= 0 or d_obs_output_size % 4 != 0))
+        warnings.push_back("Observation output size must be a positive multiple of 4.");
 
     return warnings;
 }
@@ -143,6 +151,33 @@ int VGAMasterNode::get_obs_channels() const {
     return d_obs_channels;
 }
 
+void VGAMasterNode::set_obs_shader(const Ref<RDShaderFile> &p_shader) {
+    d_obs_shader = p_shader;
+    update_configuration_warnings();
+    notify_property_list_changed();
+}
+
+Ref<RDShaderFile> VGAMasterNode::get_obs_shader() const {
+    return d_obs_shader;
+}
+
+void VGAMasterNode::set_obs_output_size(int p_size) {
+    d_obs_output_size = p_size;
+    update_configuration_warnings();
+}
+
+int VGAMasterNode::get_obs_output_size() const {
+    return d_obs_output_size;
+}
+
+void VGAMasterNode::set_obs_dispatch_size(Vector2i p_size) {
+    d_obs_dispatch_size = p_size;
+}
+
+Vector2i VGAMasterNode::get_obs_dispatch_size() const {
+    return d_obs_dispatch_size;
+}
+
 void VGAMasterNode::set_ipc_name(const String &p_name) {
     d_ipc_name = p_name;
 }
@@ -177,6 +212,15 @@ int VGAMasterNode::get_env_index_offset() const {
 
 int VGAMasterNode::get_total_num_envs() const {
     return d_total_num_envs > 0 ? d_total_num_envs : d_num_envs;
+}
+
+// Greys out the observation properties that the obs_shader setting ignores.
+void VGAMasterNode::_validate_property(PropertyInfo &p_property) const {
+    bool user_shader = d_obs_shader.is_valid();
+    if ((p_property.name == StringName("obs_channels") && user_shader) ||
+        ((p_property.name == StringName("obs_output_size") ||
+          p_property.name == StringName("obs_dispatch_size")) && !user_shader))
+        p_property.usage |= PROPERTY_USAGE_READ_ONLY;
 }
 
 void VGAMasterNode::_bind_methods() {
@@ -224,6 +268,31 @@ void VGAMasterNode::_bind_methods() {
     ADD_PROPERTY(
         PropertyInfo(Variant::INT, "obs_channels", PROPERTY_HINT_RANGE, "1,4,1"),
         "set_obs_channels", "get_obs_channels");
+
+    // User packing shader:
+    ClassDB::bind_method(
+        D_METHOD("set_obs_shader", "p_shader"), &VGAMasterNode::set_obs_shader);
+    ClassDB::bind_method(
+        D_METHOD("get_obs_shader"), &VGAMasterNode::get_obs_shader);
+    ADD_PROPERTY(
+        PropertyInfo(Variant::OBJECT, "obs_shader",
+                     PROPERTY_HINT_RESOURCE_TYPE, "RDShaderFile"),
+        "set_obs_shader", "get_obs_shader");
+    ClassDB::bind_method(
+        D_METHOD("set_obs_output_size", "p_size"), &VGAMasterNode::set_obs_output_size);
+    ClassDB::bind_method(
+        D_METHOD("get_obs_output_size"), &VGAMasterNode::get_obs_output_size);
+    ADD_PROPERTY(
+        PropertyInfo(Variant::INT, "obs_output_size", PROPERTY_HINT_RANGE,
+                     "0,1048576,4,or_greater,suffix:B"),
+        "set_obs_output_size", "get_obs_output_size");
+    ClassDB::bind_method(
+        D_METHOD("set_obs_dispatch_size", "p_size"), &VGAMasterNode::set_obs_dispatch_size);
+    ClassDB::bind_method(
+        D_METHOD("get_obs_dispatch_size"), &VGAMasterNode::get_obs_dispatch_size);
+    ADD_PROPERTY(
+        PropertyInfo(Variant::VECTOR2I, "obs_dispatch_size"),
+        "set_obs_dispatch_size", "get_obs_dispatch_size");
 
     // IPC name:
     ClassDB::bind_method(

@@ -18,13 +18,13 @@ using namespace godot;
 // anonymous namespace for things we only need in this file:
 namespace {
 
-// Mirror of the push_constant block in copy_viewports_glsl.cpp.
+// Mirror of the push_constant block every packing shader declares.
 // std430 packs 4 × uint32_t contiguously — no hidden padding.
 struct PushConstants {
-    uint32_t env_index;
-    uint32_t width;
-    uint32_t height;
-    uint32_t out_channels;
+    uint32_t out_offset;  // bytes
+    uint32_t out_size;    // bytes per env
+    uint32_t src_width;
+    uint32_t src_height;
 };
 static_assert(sizeof(PushConstants) == 16,
               "PushConstants size changed — update the GLSL push_constant block to match.");
@@ -45,12 +45,14 @@ IPCGpu::~IPCGpu() {
 }
 
 bool IPCGpu::initialize(const std::vector<SubViewport *> &viewports,
-                                Vector2i res, uint32_t channels,
-                                uint32_t gpu_data_size) {
+                        Vector2i res, const Ref<RDShaderFile> &shader,
+                        uint32_t out_size, Vector2i dispatch_size,
+                        uint32_t gpu_data_size) {
     d_num_envs      = static_cast<uint32_t>(viewports.size());
-    d_width         = static_cast<uint32_t>(res.x);
-    d_height        = static_cast<uint32_t>(res.y);
-    d_channels      = channels;
+    d_src_width     = static_cast<uint32_t>(res.x);
+    d_src_height    = static_cast<uint32_t>(res.y);
+    d_out_size      = out_size;
+    d_dispatch_size = dispatch_size;
     d_gpu_data_size = gpu_data_size;
 
     d_rd = RenderingServer::get_singleton()->get_rendering_device();
@@ -69,7 +71,7 @@ bool IPCGpu::initialize(const std::vector<SubViewport *> &viewports,
 
     // One storage buffer large enough for all env pixels, plus the user GPU
     // data block in the tail so both ride on a single buffer_get_data.
-    d_visual_bytes  = d_num_envs * d_width * d_height * d_channels;
+    d_visual_bytes  = d_num_envs * d_out_size;
     d_staging_size  = d_visual_bytes + d_num_envs * d_gpu_data_size;
     d_staging_buffer = d_rd->storage_buffer_create(d_staging_size);
     ERR_FAIL_COND_V_MSG(
@@ -83,13 +85,20 @@ bool IPCGpu::initialize(const std::vector<SubViewport *> &viewports,
             "IPCGpu: failed to create GPU data buffer.");
     }
 
-    // Compile the shader:
-    Ref<RDShaderSource> src;
-    src.instantiate();
-    src->set_stage_source(RenderingDevice::SHADER_STAGE_COMPUTE,
-                          String(k_copy_viewports_glsl));
-
-    Ref<RDShaderSPIRV> spirv = d_rd->shader_compile_spirv_from_source(src);
+    // Compile the shader. A user RDShaderFile is already compiled on import.
+    Ref<RDShaderSPIRV> spirv;
+    if (shader.is_valid()) {
+        ERR_FAIL_COND_V_MSG(
+            !shader->get_base_error().is_empty(), false,
+            "IPCGpu: obs_shader failed to import: " + shader->get_base_error());
+        spirv = shader->get_spirv();
+    } else {
+        Ref<RDShaderSource> src;
+        src.instantiate();
+        src->set_stage_source(RenderingDevice::SHADER_STAGE_COMPUTE,
+                              String(k_copy_viewports_glsl));
+        spirv = d_rd->shader_compile_spirv_from_source(src);
+    }
     ERR_FAIL_COND_V_MSG(spirv.is_null(), false, "IPCGpu: shader SPIRV compilation failed.");
     String err = spirv->get_stage_compile_error(RenderingDevice::SHADER_STAGE_COMPUTE);
     ERR_FAIL_COND_V_MSG(!err.is_empty(), false, "IPCGpu: compute shader compile error: " + err);
@@ -187,16 +196,17 @@ bool IPCGpu::fetch_frame(uint8_t *dst) {
     {
         d_rd->compute_list_bind_compute_pipeline(compute_list, d_pipeline);
 
-        // Loop-invariant fields are written once; only env_index changes per dispatch.
+        // Loop-invariant fields are written once; only out_offset changes per dispatch.
         PackedByteArray pc_bytes;
         pc_bytes.resize(sizeof(PushConstants));
         PushConstants *pc = reinterpret_cast<PushConstants *>(pc_bytes.ptrw());
-        pc->width        = d_width;
-        pc->height       = d_height;
-        pc->out_channels = d_channels;
+        pc->out_size   = d_out_size;
+        pc->src_width  = d_src_width;
+        pc->src_height = d_src_height;
 
-        uint32_t groups_x = (d_width  + 7u) / 8u;
-        uint32_t groups_y = (d_height + 7u) / 8u;
+        // Every packing shader declares an 8×8 workgroup.
+        uint32_t groups_x = (static_cast<uint32_t>(d_dispatch_size.x) + 7u) / 8u;
+        uint32_t groups_y = (static_cast<uint32_t>(d_dispatch_size.y) + 7u) / 8u;
 
         // NOTE: there does not seem to be any real overhead for doing this in
         // multiple dispatches instead of 1. I profiled the code and also did a
@@ -205,7 +215,7 @@ bool IPCGpu::fetch_frame(uint8_t *dst) {
         // at all.
 
         for (uint32_t i = 0; i < d_num_envs; ++i) {
-            pc->env_index = i;
+            pc->out_offset = i * d_out_size;
             d_rd->compute_list_bind_uniform_set(compute_list, d_uniform_sets[i], 0);
             d_rd->compute_list_set_push_constant(compute_list, pc_bytes, sizeof(PushConstants));
             d_rd->compute_list_dispatch(compute_list, groups_x, groups_y, 1);

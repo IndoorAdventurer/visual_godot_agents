@@ -27,6 +27,9 @@ bool IPCController::initialize(
     size_t num_envs,
     Vector2i visual_res,
     uint32_t visual_channels,
+    const Ref<RDShaderFile> &obs_shader,
+    uint32_t obs_output_size,
+    Vector2i obs_dispatch_size,
     const std::vector<VGAAgentNode *> &agents,
     const std::vector<SubViewport *> &viewports,
     bool present_frames
@@ -49,10 +52,23 @@ bool IPCController::initialize(
         "IPCController: _get_gpu_data_size() must be a multiple of 4 "
         "(std430 array stride), got " + itos(gpu_data_size) + ".");
 
-    // RGBA8 is always read back; channels beyond this count are discarded.
-    ERR_FAIL_COND_V_MSG(
-        visual_channels < 1 || visual_channels > 4, false,
-        "IPCController: visual_channels must be 1-4, got " + itos(visual_channels) + ".");
+    bool user_shader = obs_shader.is_valid();
+    if (user_shader) {
+        ERR_FAIL_COND_V_MSG(
+            obs_output_size == 0 || obs_output_size % 4 != 0, false,
+            "IPCController: obs_output_size must be a positive multiple of 4, got " +
+            itos(obs_output_size) + ".");
+        ERR_FAIL_COND_V_MSG(
+            obs_dispatch_size.x < 0 || obs_dispatch_size.y < 0, false,
+            "IPCController: obs_dispatch_size must not be negative.");
+    } else {
+        // RGBA8 is always read back; channels beyond this count are discarded.
+        ERR_FAIL_COND_V_MSG(
+            visual_channels < 1 || visual_channels > 4, false,
+            "IPCController: visual_channels must be 1-4, got " + itos(visual_channels) + ".");
+    }
+    Vector2i dispatch_size = (user_shader && obs_dispatch_size != Vector2i())
+                               ? obs_dispatch_size : visual_res;
 
     // scalar_obs_size may be 0 — environments driven purely by visual obs skip
     // the scalar block entirely.
@@ -60,10 +76,12 @@ bool IPCController::initialize(
                         "IPCController: agent reports zero-size action.");
 
     d_num_envs        = num_envs;
-    d_visual_width    = visual_res.x;
-    d_visual_height   = visual_res.y;
-    d_visual_channels = visual_channels;
-    d_visual_obs_size = static_cast<size_t>(visual_res.x) * visual_res.y * visual_channels;
+    d_visual_width    = user_shader ? 0 : visual_res.x;
+    d_visual_height   = user_shader ? 0 : visual_res.y;
+    d_visual_channels = user_shader ? 0 : visual_channels;
+    d_visual_obs_size = user_shader
+        ? obs_output_size
+        : static_cast<size_t>(visual_res.x) * visual_res.y * visual_channels;
     d_scalar_obs_size = scalar_obs_size;
     d_action_size     = action_size;
     d_info_size       = info_size;
@@ -89,7 +107,9 @@ bool IPCController::initialize(
     ERR_FAIL_COND_V_MSG(!d_posix.initialize(name, total_size), false,
                         "IPCController: IPCPosix initialization failed. Quitting.");
 
-    ERR_FAIL_COND_V_MSG(!d_gpu.initialize(viewports, visual_res, visual_channels,
+    ERR_FAIL_COND_V_MSG(!d_gpu.initialize(viewports, visual_res, obs_shader,
+                                          static_cast<uint32_t>(d_visual_obs_size),
+                                          dispatch_size,
                                           static_cast<uint32_t>(gpu_data_size)),
                         false,
                         "IPCController: IPCGpu initialization failed. Quitting.");

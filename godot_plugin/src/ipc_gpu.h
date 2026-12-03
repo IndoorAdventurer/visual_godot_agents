@@ -1,5 +1,6 @@
 #pragma once
 
+#include <godot_cpp/classes/rd_shader_file.hpp>
 #include <godot_cpp/classes/rendering_device.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
@@ -12,9 +13,10 @@ namespace godot {
      * Owns the GPU pipeline that copies all N SubViewport textures into a
      * single contiguous byte buffer in shared memory.
      *
-     * A compute shader copies each SubViewport's texture into a shared
+     * A compute shader packs each SubViewport's texture into a shared
      * device-local staging buffer (one dispatch per env), then buffer_get_data
-     * transfers the whole block to CPU synchronously before returning.
+     * transfers the whole block to CPU synchronously before returning. The
+     * shader is either the built-in copy shader or one supplied by the user.
      *
      * An optional per-env user GPU data block is appended after the visual bytes
      * so it rides along on that same buffer_get_data. The bytes are opaque to
@@ -54,10 +56,11 @@ namespace godot {
 
         // Dimensions, set once in initialize():
         uint32_t d_num_envs      = 0;
-        uint32_t d_width         = 0;
-        uint32_t d_height        = 0;
-        uint32_t d_channels      = 0;  // output channels per pixel (1–4)
-        uint32_t d_visual_bytes  = 0;  // num_envs × width × height × channels
+        uint32_t d_src_width     = 0;
+        uint32_t d_src_height    = 0;
+        uint32_t d_out_size      = 0;  // packed output bytes per env
+        Vector2i d_dispatch_size;      // threads per env dispatch
+        uint32_t d_visual_bytes  = 0;  // num_envs × d_out_size
         uint32_t d_gpu_data_size = 0;  // bytes per env; 0 disables the feature
         uint32_t d_staging_size  = 0;  // d_visual_bytes + num_envs × d_gpu_data_size
 
@@ -84,18 +87,20 @@ namespace godot {
              * to satisfy this; with render_loop_enabled = false no automatic frame
              * would otherwise do so.
              *
-             * @param viewports  One SubViewport per environment, in order.
-             * @param res        Viewport resolution (width × height).
-             * @param channels   Output channels per pixel (1–4). RGBA8 source
-             *                   is always read; surplus channels are discarded.
+             * @param viewports      One SubViewport per environment, in order.
+             * @param res            Viewport resolution (width × height).
+             * @param shader         Packing shader; null selects the built-in copy shader.
+             * @param out_size       Bytes the shader writes per env.
+             * @param dispatch_size  Threads per env dispatch, in 8×8 workgroups.
              * @param gpu_data_size  Bytes of user GPU data per env; 0 disables it.
              */
             bool initialize(const std::vector<SubViewport *> &viewports,
-                            Vector2i res, uint32_t channels,
+                            Vector2i res, const Ref<RDShaderFile> &shader,
+                            uint32_t out_size, Vector2i dispatch_size,
                             uint32_t gpu_data_size);
 
             /**
-             * Dispatches the compute pass that copies all source textures into
+             * Dispatches the compute pass that packs all source textures into
              * the staging buffer, reads the result back to CPU synchronously,
              * and memcpys it into dst. Blocks until the GPU transfer completes.
              *
