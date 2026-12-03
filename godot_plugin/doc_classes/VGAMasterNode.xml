@@ -7,6 +7,7 @@
 		Runs [member num_envs] parallel instances of [member environment_scene] in separate SubViewports, and synchronizes observations and actions with a Python training process via POSIX shared memory and semaphores. The shared memory region and semaphores are identified by [member ipc_name].
 		On [method Node._ready], the node initializes the environments and the IPC transport, and quits the application if initialization fails. Each physics step, [method Node._physics_process] automatically writes observations into shared memory, signals Python, blocks until Python responds with actions, and dispatches those actions to each environment's [VGAAgentNode].
 		Your environment scene must contain exactly one [VGAAgentNode] subclass. The Python process must create the semaphores and open the shared memory region using the same [member ipc_name] before Godot starts.
+		[b]Warning:[/b] Limit [code]threading/worker_pool/max_threads[/code] in Project Settings (Advanced Settings) to a small number. At its default of one thread per CPU core, Godot spends noticeably more CPU time per step, which lowers throughput. The node shows a configuration warning while the setting is left at its default.
 	</description>
 	<methods>
 		<method name="get_env_index_offset" qualifiers="const">

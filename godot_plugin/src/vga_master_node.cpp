@@ -3,6 +3,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
@@ -111,6 +112,14 @@ PackedStringArray VGAMasterNode::_get_configuration_warnings() const {
 
     if (d_obs_shader.is_valid() and (d_obs_output_size <= 0 or d_obs_output_size % 4 != 0))
         warnings.push_back("Observation output size must be a positive multiple of 4.");
+
+    int max_threads = ProjectSettings::get_singleton()->get_setting(
+        "threading/worker_pool/max_threads", -1);
+    if (max_threads < 0)
+        warnings.push_back(
+            "threading/worker_pool/max_threads is at its default of one thread per CPU core. "
+            "Its idle threads cost CPU time every step; set it to a small number in "
+            "Project Settings (Advanced Settings) and restart the editor.");
 
     return warnings;
 }
